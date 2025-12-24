@@ -1,0 +1,388 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Magical Christmas Tree</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background: #050505;
+            font-family: 'Inter', sans-serif;
+        }
+        canvas {
+            display: block;
+        }
+    </style>
+<script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@^19.2.3",
+    "react-dom": "https://esm.sh/react-dom@^19.2.3",
+    "react-dom/client": "https://esm.sh/react-dom@^19.2.3/client",
+    "react/": "https://esm.sh/react@^19.2.3/",
+    "@google/genai": "https://esm.sh/@google/genai@^1.34.0",
+    "@react-three/fiber": "https://esm.sh/@react-three/fiber@^9.4.2",
+    "@react-three/drei": "https://esm.sh/@react-three/drei@^10.7.7",
+    "three": "https://esm.sh/three@^0.182.0"
+  }
+}
+</script>
+<link rel="stylesheet" href="/index.css">
+</head>
+<body>
+    <div id="root"></div>
+
+    <!-- Babel standalone to support JSX in a single HTML file -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <script type="text/babel" data-type="module">
+        import React, { useRef, useMemo, useEffect, useState, useCallback } from 'react';
+        import ReactDOM from 'react-dom/client';
+        import * as THREE from 'three';
+        import { Canvas, useFrame } from '@react-three/fiber';
+        import { Sparkles, Stars, Float, OrbitControls, PerspectiveCamera } from '@react-three/drei';
+        import { GoogleGenAI, Type } from "@google/genai";
+
+        // --- Constants ---
+        const PARTICLE_COUNT = 3000;
+        const ORNAMENT_COUNT = 100;
+
+        // --- Utils ---
+        const randomSpherePoint = (radius) => {
+          const u = Math.random();
+          const v = Math.random();
+          const theta = 2 * Math.PI * u;
+          const phi = Math.acos(2 * v - 1);
+          const r = radius * Math.cbrt(Math.random());
+          return new THREE.Vector3(
+            r * Math.sin(phi) * Math.cos(theta),
+            r * Math.sin(phi) * Math.sin(theta),
+            r * Math.cos(phi)
+          );
+        };
+
+        // --- Gemini Service ---
+        const generateFestiveGreeting = async (config) => {
+          const ai = new GoogleGenAI({ apiKey: process.env.API_KEY || '' });
+          const prompt = `Generate a magical Christmas greeting card content for ${config.recipient}. 
+          The vibe should be ${config.vibe}. 
+          Include a short title, a heartwarming message, and a 4-line festive poem.`;
+
+          const response = await ai.models.generateContent({
+            model: 'gemini-3-flash-preview',
+            contents: prompt,
+            config: {
+              responseMimeType: "application/json",
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  message: { type: Type.STRING },
+                  poem: { type: Type.STRING }
+                },
+                required: ["title", "message", "poem"]
+              }
+            }
+          });
+
+          try {
+            return JSON.parse(response.text || '{}');
+          } catch (error) {
+            console.error("Failed to parse Gemini response:", error);
+            return {
+              title: "Merry Christmas!",
+              message: "Wishing you a season filled with warmth and light.",
+              poem: "Snow falls softly on the ground,\nJoy and laughter all around,\nMay your heart be full of cheer,\nHappy holidays and a bright New Year!"
+            };
+          }
+        };
+
+        // --- 3D Components ---
+        const FoliageLayer = ({ state }) => {
+          const ref = useRef(null);
+          const scatterPositions = useMemo(() => Array.from({ length: PARTICLE_COUNT }, () => randomSpherePoint(6)), []);
+          const treePositions = useMemo(() =>
+              Array.from({ length: PARTICLE_COUNT }, (_, i) => {
+                const height = (i / PARTICLE_COUNT) * 6;
+                const radius = 2.5 * (1 - height / 6);
+                const angle = Math.random() * Math.PI * 2;
+                const noise = (Math.random() - 0.5) * 0.3;
+                return new THREE.Vector3(
+                  (radius + noise) * Math.cos(angle),
+                  height - 2.5,
+                  (radius + noise) * Math.sin(angle)
+                );
+              }),
+            []
+          );
+
+          useFrame(() => {
+            if (!ref.current) return;
+            const positions = ref.current.geometry.attributes.position.array;
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+              const target = state === 'TREE_SHAPE' ? treePositions[i] : scatterPositions[i];
+              const idx = i * 3;
+              positions[idx] += (target.x - positions[idx]) * 0.04;
+              positions[idx + 1] += (target.y - positions[idx + 1]) * 0.04;
+              positions[idx + 2] += (target.z - positions[idx + 2]) * 0.04;
+            }
+            ref.current.geometry.attributes.position.needsUpdate = true;
+          });
+
+          const initialPositions = useMemo(() => {
+            const arr = new Float32Array(PARTICLE_COUNT * 3);
+            scatterPositions.forEach((v, i) => {
+              arr[i * 3] = v.x;
+              arr[i * 3 + 1] = v.y;
+              arr[i * 3 + 2] = v.z;
+            });
+            return arr;
+          }, [scatterPositions]);
+
+          return (
+            <points ref={ref}>
+              <bufferGeometry>
+                <bufferAttribute
+                  attach="attributes-position"
+                  count={PARTICLE_COUNT}
+                  array={initialPositions}
+                  itemSize={3}
+                />
+              </bufferGeometry>
+              <pointsMaterial 
+                color="#1a4d2e" 
+                size={0.07} 
+                sizeAttenuation 
+                transparent 
+                opacity={0.8}
+                blending={THREE.AdditiveBlending}
+              />
+            </points>
+          );
+        };
+
+        const Ornaments = ({ state }) => {
+          const sphereRef = useRef(null);
+          const starRef = useRef(null);
+          const coneRef = useRef(null);
+          const dummy = useMemo(() => new THREE.Object3D(), []);
+          
+          const festiveColors = useMemo(() => [
+            new THREE.Color("#ff0000"), new THREE.Color("#ffd700"), 
+            new THREE.Color("#ffffff"), new THREE.Color("#3b82f6"),
+            new THREE.Color("#ff69b4"), new THREE.Color("#a855f7"),
+          ], []);
+
+          const counts = useMemo(() => ({
+            spheres: Math.floor(ORNAMENT_COUNT * 0.4),
+            stars: Math.floor(ORNAMENT_COUNT * 0.3),
+            cones: Math.floor(ORNAMENT_COUNT * 0.3)
+          }), []);
+
+          const ornamentData = useMemo(() => {
+            const gen = (count) => ({
+              scatter: Array.from({ length: count }, () => randomSpherePoint(6)),
+              tree: Array.from({ length: count }, () => {
+                const height = Math.random() * 5 + 0.2;
+                const radius = 2.0 * (1 - height / 6);
+                const angle = Math.random() * Math.PI * 2;
+                return new THREE.Vector3(radius * Math.cos(angle), height - 2.5, radius * Math.sin(angle));
+              }),
+              colors: Array.from({ length: count }, () => festiveColors[Math.floor(Math.random() * festiveColors.length)])
+            });
+            return { spheres: gen(counts.spheres), stars: gen(counts.stars), cones: gen(counts.cones) };
+          }, [counts, festiveColors]);
+
+          useEffect(() => {
+            [
+              { ref: sphereRef, data: ornamentData.spheres, count: counts.spheres },
+              { ref: starRef, data: ornamentData.stars, count: counts.stars },
+              { ref: coneRef, data: ornamentData.cones, count: counts.cones }
+            ].forEach(({ ref, data, count }) => {
+              if (ref.current) {
+                for (let i = 0; i < count; i++) {
+                  ref.current.setColorAt(i, data.colors[i]);
+                }
+                ref.current.instanceColor.needsUpdate = true;
+              }
+            });
+          }, [ornamentData, counts]);
+
+          useFrame((clock) => {
+            const time = clock.clock.getElapsedTime();
+            const updateMesh = (ref, data, count) => {
+              if (!ref.current) return;
+              for (let i = 0; i < count; i++) {
+                const target = state === 'TREE_SHAPE' ? data.tree[i] : data.scatter[i];
+                ref.current.getMatrixAt(i, dummy.matrix);
+                dummy.position.setFromMatrixPosition(dummy.matrix);
+                dummy.position.lerp(target, 0.05);
+                const scaleBase = state === 'TREE_SHAPE' ? 1 : 0.7;
+                dummy.scale.setScalar(scaleBase + Math.sin(time * 2 + i) * 0.1);
+                dummy.rotation.y += 0.01;
+                dummy.updateMatrix();
+                ref.current.setMatrixAt(i, dummy.matrix);
+              }
+              ref.current.instanceMatrix.needsUpdate = true;
+            };
+            updateMesh(sphereRef, ornamentData.spheres, counts.spheres);
+            updateMesh(starRef, ornamentData.stars, counts.stars);
+            updateMesh(coneRef, ornamentData.cones, counts.cones);
+          });
+
+          return (
+            <>
+              <instancedMesh ref={sphereRef} args={[undefined, undefined, counts.spheres]}>
+                <sphereGeometry args={[0.12, 16, 16]} />
+                <meshStandardMaterial metalness={0.9} roughness={0.1} />
+              </instancedMesh>
+              <instancedMesh ref={starRef} args={[undefined, undefined, counts.stars]}>
+                <octahedronGeometry args={[0.15, 0]} />
+                <meshStandardMaterial metalness={1} roughness={0.05} />
+              </instancedMesh>
+              <instancedMesh ref={coneRef} args={[undefined, undefined, counts.cones]}>
+                <coneGeometry args={[0.1, 0.2, 8]} />
+                <meshStandardMaterial metalness={0.8} roughness={0.2} />
+              </instancedMesh>
+            </>
+          );
+        };
+
+        const StarTop = ({ state }) => (
+          <Float speed={2} rotationIntensity={0.5} floatIntensity={0.5}>
+            <mesh position={[0, 3.8, 0]} scale={state === 'TREE_SHAPE' ? 1 : 0}>
+              <octahedronGeometry args={[0.3, 0]} />
+              <meshStandardMaterial color="#ffea00" emissive="#ffea00" emissiveIntensity={2} />
+              <pointLight intensity={2} distance={5} color="#ffea00" />
+            </mesh>
+          </Float>
+        );
+
+        const ChristmasTreeScene = ({ state }) => (
+          <>
+            <ambientLight intensity={0.4} />
+            <pointLight position={[10, 10, 10]} intensity={1.5} color="#ffffff" />
+            <pointLight position={[-10, 5, -5]} intensity={0.5} color="#3b82f6" />
+            <FoliageLayer state={state} />
+            <Ornaments state={state} />
+            <StarTop state={state} />
+            <Sparkles size={2} count={state === 'TREE_SHAPE' ? 150 : 400} scale={[10, 10, 10]} color="#ffffff" speed={0.2} />
+            <Stars radius={100} depth={50} count={3000} factor={4} fade speed={1} />
+            <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -2.8, 0]}>
+              <planeGeometry args={[100, 100]} />
+              <meshStandardMaterial color="#050505" roughness={0.8} metalness={0.2} />
+            </mesh>
+          </>
+        );
+
+        // --- Main App ---
+        const App = () => {
+          const [treeState, setTreeState] = useState('SCATTERED');
+          const [recipient, setRecipient] = useState('');
+          const [vibe, setVibe] = useState('heartwarming');
+          const [greeting, setGreeting] = useState(null);
+          const [loading, setLoading] = useState(false);
+          const [showGenerator, setShowGenerator] = useState(false);
+
+          const toggleTree = () => setTreeState(p => p === 'SCATTERED' ? 'TREE_SHAPE' : 'SCATTERED');
+
+          const handleGenerate = async (e) => {
+            e.preventDefault();
+            if (!recipient) return;
+            setLoading(true);
+            const result = await generateFestiveGreeting({ recipient, vibe });
+            setGreeting(result);
+            setLoading(false);
+            if (treeState === 'SCATTERED') toggleTree();
+          };
+
+          return (
+            <div className="relative w-full h-screen bg-black overflow-hidden font-sans">
+              <div className="absolute inset-0 z-0">
+                <Canvas shadow>
+                  <PerspectiveCamera makeDefault position={[0, 2, 12]} fov={50} />
+                  <ChristmasTreeScene state={treeState} />
+                  <OrbitControls enablePan={false} maxDistance={20} minDistance={5} autoRotate={treeState === 'TREE_SHAPE'} autoRotateSpeed={0.5} />
+                </Canvas>
+              </div>
+
+              <div className="absolute top-0 left-0 p-6 z-10 pointer-events-none w-full md:w-auto">
+                <div className="pointer-events-auto max-w-xs">
+                  <h1 className="text-3xl md:text-4xl font-black text-white mb-1 drop-shadow-lg tracking-tight">
+                    Magical <span className="text-emerald-400">Morph</span>
+                  </h1>
+                  <p className="text-gray-400 text-sm mb-4">Experience the magic. Morph the stars into a tree.</p>
+                  <button 
+                    onClick={toggleTree}
+                    className={`px-5 py-2 text-sm rounded-full font-bold transition-all duration-500 transform hover:scale-105 active:scale-95 shadow-xl border-2 ${
+                      treeState === 'TREE_SHAPE' ? 'bg-red-600 text-white border-red-400' : 'bg-emerald-500 text-white border-emerald-300'
+                    }`}
+                  >
+                    {treeState === 'TREE_SHAPE' ? '✨ Scatter Stars' : '🎄 Morph to Tree'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="absolute bottom-8 right-8 z-20 flex flex-col items-end pointer-events-none w-full max-w-md">
+                <div className="pointer-events-auto w-full px-4 md:px-0">
+                  {!showGenerator && !greeting && (
+                    <button onClick={() => setShowGenerator(true)} className="bg-white/10 backdrop-blur-md text-white px-5 py-2.5 text-sm rounded-2xl border border-white/20 hover:bg-white/20 transition-all font-medium flex items-center gap-2 shadow-lg">
+                      💌 Send a Magic Greeting
+                    </button>
+                  )}
+                  {showGenerator && !greeting && (
+                    <form onSubmit={handleGenerate} className="bg-white/10 backdrop-blur-xl border border-white/20 p-6 rounded-3xl shadow-2xl w-full animate-in fade-in slide-in-from-bottom-4">
+                      <div className="flex justify-between items-center mb-4">
+                        <h3 className="text-xl font-bold text-white">Create Greeting</h3>
+                        <button type="button" onClick={() => setShowGenerator(false)} className="text-white/50 hover:text-white">✕</button>
+                      </div>
+                      <div className="space-y-4">
+                        <div>
+                          <label className="text-xs text-gray-400 uppercase tracking-widest font-bold mb-1 block">To</label>
+                          <input type="text" value={recipient} onChange={(e) => setRecipient(e.target.value)} placeholder="E.g. Mom, Best Friend..." className="w-full bg-black/30 border border-white/10 rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:border-emerald-500" required />
+                        </div>
+                        <div>
+                          <label className="text-xs text-gray-400 uppercase tracking-widest font-bold mb-1 block">Vibe</label>
+                          <select value={vibe} onChange={(e) => setVibe(e.target.value)} className="w-full bg-black/30 border border-white/10 rounded-xl px-4 py-2 text-sm text-white focus:outline-none focus:border-emerald-500">
+                            <option value="heartwarming">Heartwarming</option>
+                            <option value="funny">Funny</option>
+                            <option value="poetic">Poetic</option>
+                            <option value="child-like">Child-like</option>
+                          </select>
+                        </div>
+                        <button disabled={loading} className="w-full py-3 bg-emerald-500 hover:bg-emerald-400 text-white rounded-xl font-bold transition-colors disabled:opacity-50 text-sm">
+                          {loading ? 'Consulting Elves...' : 'Generate Magic'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                  {greeting && (
+                    <div className="bg-white backdrop-blur-2xl p-6 md:p-8 rounded-3xl shadow-[0_20px_50px_rgba(0,0,0,0.5)] border border-red-100 text-gray-900 animate-in fade-in slide-in-from-bottom-4 duration-700">
+                      <div className="flex justify-between items-start mb-4">
+                        <h3 className="text-xl md:text-2xl font-black text-red-600">{greeting.title}</h3>
+                        <button onClick={() => setGreeting(null)} className="text-gray-400 hover:text-gray-600 font-bold">✕</button>
+                      </div>
+                      <p className="text-sm md:text-base text-gray-700 mb-6 leading-relaxed italic">"{greeting.message}"</p>
+                      <div className="bg-red-50 p-4 rounded-2xl border-l-4 border-red-500">
+                        <p className="text-red-800 whitespace-pre-wrap font-serif text-base md:text-lg">{greeting.poem}</p>
+                      </div>
+                      <p className="text-[10px] text-gray-400 mt-6 text-center">Powered by Gemini Magic ✨</p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+<script type="module" src="/index.tsx"></script>
+</body>
+</html>
